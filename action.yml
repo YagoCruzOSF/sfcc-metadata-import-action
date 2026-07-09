@@ -70,14 +70,19 @@ runs:
         STAGE_DIR="$(mktemp -d)"
         trap 'rm -rf "$STAGE_DIR"' EXIT
 
+        # The single top-level folder MUST match the zip filename (without .zip)
+        ARCHIVE_NAME="$(basename "$ZIP_PATH" .zip)"
+        ROOT="$STAGE_DIR/$ARCHIVE_NAME"
+        mkdir -p "$ROOT"
+
         make_full_zip() {
-          mkdir -p "$STAGE_DIR/$(dirname "$SRC")"
-          cp -R "$SRC" "$STAGE_DIR/$SRC"
-          (cd "$STAGE_DIR" && zip -qq -r "$GITHUB_WORKSPACE/$ZIP_PATH" "$SRC")
+          # copy CONTENTS of SRC into the archive root, not SRC itself
+          cp -R "$SRC"/. "$ROOT"/
+          (cd "$STAGE_DIR" && zip -qq -r "$GITHUB_WORKSPACE/$ZIP_PATH" "$ARCHIVE_NAME")
           COUNT="$(find "$SRC" -type f | wc -l | tr -d ' ')"
           echo "skipped=false" >> "$GITHUB_OUTPUT"
           echo "changed_count=$COUNT" >> "$GITHUB_OUTPUT"
-          echo "zip_path=$ZIP_PATH" >> "$GITHUB_OUTPUT"
+          echo "zip_path=$ZIP_PATH"   >> "$GITHUB_OUTPUT"
         }
 
         if [ "$MODE" = "FULL" ]; then
@@ -106,8 +111,10 @@ runs:
         INCLUDED=0
         for f in "${CHANGED[@]}"; do
           [ -f "$f" ] || continue
-          mkdir -p "$STAGE_DIR/$(dirname "$f")"
-          cp "$f" "$STAGE_DIR/$f"
+          # strip the SRC prefix so paths are relative to the archive root
+          REL="${f#$SRC/}"
+          mkdir -p "$ROOT/$(dirname "$REL")"
+          cp "$f" "$ROOT/$REL"
           INCLUDED=$((INCLUDED + 1))
         done
 
@@ -118,7 +125,7 @@ runs:
           exit 0
         fi
 
-        (cd "$STAGE_DIR" && zip -qq -r "$GITHUB_WORKSPACE/$ZIP_PATH" "$SRC")
+        (cd "$STAGE_DIR" && zip -qq -r "$GITHUB_WORKSPACE/$ZIP_PATH" "$ARCHIVE_NAME")
         echo "skipped=false" >> "$GITHUB_OUTPUT"
         echo "changed_count=$INCLUDED" >> "$GITHUB_OUTPUT"
         echo "zip_path=$ZIP_PATH" >> "$GITHUB_OUTPUT"
