@@ -17,10 +17,6 @@ inputs:
     description: "Optional diff head commit SHA (DELTA only)"
     required: false
     default: ""
-  output_zip:
-    description: "Output zip path (repo-relative)"
-    required: false
-    default: "metadata.zip"
 
 outputs:
   skipped:
@@ -45,7 +41,6 @@ runs:
         MODE="${{ inputs.mode }}"
         BASE="${{ inputs.base_sha }}"
         HEAD="${{ inputs.head_sha }}"
-        ZIP_PATH="${{ inputs.output_zip }}"
 
         # Resolve mode
         if [ "$MODE" = "AUTO" ]; then
@@ -66,12 +61,15 @@ runs:
           exit 1
         fi
 
+        # Archive name + zip path derived from the source folder name.
+        # The single top-level dir inside the zip MUST match the zip filename.
+        ARCHIVE_NAME="$(basename "$SRC")"
+        ZIP_PATH="${ARCHIVE_NAME}.zip"
+
         rm -f "$ZIP_PATH"
         STAGE_DIR="$(mktemp -d)"
         trap 'rm -rf "$STAGE_DIR"' EXIT
 
-        # The single top-level folder MUST match the zip filename (without .zip)
-        ARCHIVE_NAME="$(basename "$ZIP_PATH" .zip)"
         ROOT="$STAGE_DIR/$ARCHIVE_NAME"
         mkdir -p "$ROOT"
 
