@@ -1,0 +1,124 @@
+name: "Prepare SFCC metadata import zip"
+description: "Build FULL or git-diff DELTA metadata zip for b2c job import"
+
+inputs:
+  source_path:
+    description: "Metadata folder to package (repo-relative)"
+    required: true
+  mode:
+    description: "AUTO | FULL | DELTA"
+    required: false
+    default: "AUTO"
+  base_sha:
+    description: "Optional diff base commit SHA (DELTA only)"
+    required: false
+    default: ""
+  head_sha:
+    description: "Optional diff head commit SHA (DELTA only)"
+    required: false
+    default: ""
+  output_zip:
+    description: "Output zip path (repo-relative)"
+    required: false
+    default: "metadata.zip"
+
+outputs:
+  skipped:
+    description: "true when there is nothing to import"
+    value: ${{ steps.prepare.outputs.skipped }}
+  changed_count:
+    description: "How many files were included in zip"
+    value: ${{ steps.prepare.outputs.changed_count }}
+  zip_path:
+    description: "Zip file path"
+    value: ${{ steps.prepare.outputs.zip_path }}
+
+runs:
+  using: "composite"
+  steps:
+    - id: prepare
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        SRC="${{ inputs.source_path }}"
+        MODE="${{ inputs.mode }}"
+        BASE="${{ inputs.base_sha }}"
+        HEAD="${{ inputs.head_sha }}"
+        ZIP_PATH="${{ inputs.output_zip }}"
+
+        # Resolve mode
+        if [ "$MODE" = "AUTO" ]; then
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            MODE="FULL"
+          else
+            MODE="DELTA"
+          fi
+        fi
+
+        # Resolve SHAs (for DELTA)
+        if [ -z "$BASE" ]; then BASE="${GITHUB_EVENT_BEFORE:-}"; fi
+        if [ -z "$HEAD" ]; then HEAD="${GITHUB_SHA:-}"; fi
+
+        # Validate source path
+        if [ ! -d "$SRC" ]; then
+          echo "source_path does not exist or is not a directory: $SRC" >&2
+          exit 1
+        fi
+
+        rm -f "$ZIP_PATH"
+        STAGE_DIR="$(mktemp -d)"
+        trap 'rm -rf "$STAGE_DIR"' EXIT
+
+        make_full_zip() {
+          mkdir -p "$STAGE_DIR/$(dirname "$SRC")"
+          cp -R "$SRC" "$STAGE_DIR/$SRC"
+          (cd "$STAGE_DIR" && zip -qq -r "$GITHUB_WORKSPACE/$ZIP_PATH" "$SRC")
+          COUNT="$(find "$SRC" -type f | wc -l | tr -d ' ')"
+          echo "skipped=false" >> "$GITHUB_OUTPUT"
+          echo "changed_count=$COUNT" >> "$GITHUB_OUTPUT"
+          echo "zip_path=$ZIP_PATH" >> "$GITHUB_OUTPUT"
+        }
+
+        if [ "$MODE" = "FULL" ]; then
+          make_full_zip
+          exit 0
+        fi
+
+        # DELTA mode
+        if [ -z "${BASE:-}" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+          # First push / unknown base: fallback to FULL
+          make_full_zip
+          exit 0
+        fi
+
+        mapfile -t CHANGED < <(
+          git diff --name-only --diff-filter=AMRT "$BASE" "$HEAD" -- "$SRC" | sed '/^$/d'
+        )
+
+        if [ "${#CHANGED[@]}" -eq 0 ]; then
+          echo "skipped=true" >> "$GITHUB_OUTPUT"
+          echo "changed_count=0" >> "$GITHUB_OUTPUT"
+          echo "zip_path=" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        INCLUDED=0
+        for f in "${CHANGED[@]}"; do
+          [ -f "$f" ] || continue
+          mkdir -p "$STAGE_DIR/$(dirname "$f")"
+          cp "$f" "$STAGE_DIR/$f"
+          INCLUDED=$((INCLUDED + 1))
+        done
+
+        if [ "$INCLUDED" -eq 0 ]; then
+          echo "skipped=true" >> "$GITHUB_OUTPUT"
+          echo "changed_count=0" >> "$GITHUB_OUTPUT"
+          echo "zip_path=" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        (cd "$STAGE_DIR" && zip -qq -r "$GITHUB_WORKSPACE/$ZIP_PATH" "$SRC")
+        echo "skipped=false" >> "$GITHUB_OUTPUT"
+        echo "changed_count=$INCLUDED" >> "$GITHUB_OUTPUT"
+        echo "zip_path=$ZIP_PATH" >> "$GITHUB_OUTPUT"
